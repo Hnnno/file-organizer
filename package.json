@@ -1,0 +1,19 @@
+{
+  "name": "file-organizer",
+  "version": "1.0.0",
+  "description": "Automatización: organiza archivos en subcarpetas por extensión al detectar cambios",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "nodemon index.js"
+  },
+  "dependencies": {
+    "chokidar": "^3.6.0",
+    "dotenv": "^16.4.5",
+    "fs-extra": "^11.2.0",
+    "winston": "^3.13.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.4"
+  }
+}
