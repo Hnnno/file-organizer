@@ -34,22 +34,24 @@ function enqueueWalk(task) {
 let stabilityWork = Promise.resolve();
 
 async function waitForIdle() {
-  let previousStability;
-  let previousWalk;
-  let previousProcessing;
+  for (;;) {
+    const currentWalk = walkChain;
+    const currentProcessing = processingChain;
+    const currentStability = stabilityWork;
+    await Promise.all([currentWalk, currentProcessing, currentStability]);
 
-  do {
-    previousStability = stabilityWork;
-    previousWalk = walkChain;
-    previousProcessing = processingChain;
-    await Promise.all([previousWalk, previousProcessing, previousStability]);
-  } while (
-    previousStability !== stabilityWork
-    || previousWalk !== walkChain
-    || previousProcessing !== processingChain
-    || inFlightStability.size > 0
-    || pendingRerun.size > 0
-  );
+    if (
+      currentWalk === walkChain
+      && currentProcessing === processingChain
+      && currentStability === stabilityWork
+      && inFlightStability.size === 0
+    ) {
+      pendingRerun.clear();
+      return;
+    }
+
+    await sleep(0);
+  }
 }
 
 function getWriteFinishOptions() {
@@ -311,26 +313,30 @@ async function processWhenStable(filePath) {
     try {
       do {
         pendingRerun.delete(key);
-        const { timeoutMs } = getWriteFinishOptions();
-        const deadline = Date.now() + timeoutMs;
-        let settled = false;
+        try {
+          const { timeoutMs } = getWriteFinishOptions();
+          const deadline = Date.now() + timeoutMs;
+          let settled = false;
 
-        while (Date.now() < deadline) {
-          const snapshot = await waitForStableFile(filePath, deadline);
-          if (!snapshot) {
-            settled = true;
-            break;
+          while (Date.now() < deadline) {
+            const snapshot = await waitForStableFile(filePath, deadline);
+            if (!snapshot) {
+              settled = true;
+              break;
+            }
+
+            const result = await processFile(filePath, snapshot);
+            if (!result || !result.changed) {
+              settled = true;
+              break;
+            }
           }
 
-          const result = await processFile(filePath, snapshot);
-          if (!result || !result.changed) {
-            settled = true;
-            break;
+          if (!settled && !pendingRerun.has(key)) {
+            logger.warn(`⏭️  El archivo cambió mientras esperaba para moverse: ${path.basename(filePath)}`);
           }
-        }
-
-        if (!settled && !pendingRerun.has(key)) {
-          logger.warn(`⏭️  El archivo cambió mientras esperaba para moverse: ${path.basename(filePath)}`);
+        } catch (err) {
+          logger.error(`❌ Error esperando estabilidad de ${path.basename(filePath)}: ${err.message}`);
         }
       } while (pendingRerun.has(key));
     } finally {
