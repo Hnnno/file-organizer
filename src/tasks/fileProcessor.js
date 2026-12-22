@@ -33,8 +33,23 @@ function enqueueWalk(task) {
 
 let stabilityWork = Promise.resolve();
 
-function waitForIdle() {
-  return Promise.all([walkChain, processingChain, stabilityWork]).then(() => undefined);
+async function waitForIdle() {
+  let previousStability;
+  let previousWalk;
+  let previousProcessing;
+
+  do {
+    previousStability = stabilityWork;
+    previousWalk = walkChain;
+    previousProcessing = processingChain;
+    await Promise.all([previousWalk, previousProcessing, previousStability]);
+  } while (
+    previousStability !== stabilityWork
+    || previousWalk !== walkChain
+    || previousProcessing !== processingChain
+    || inFlightStability.size > 0
+    || pendingRerun.size > 0
+  );
 }
 
 function getWriteFinishOptions() {
@@ -293,28 +308,35 @@ async function processWhenStable(filePath) {
   }
 
   const run = (async () => {
-    const { timeoutMs } = getWriteFinishOptions();
-    const deadline = Date.now() + timeoutMs;
+    try {
+      do {
+        pendingRerun.delete(key);
+        const { timeoutMs } = getWriteFinishOptions();
+        const deadline = Date.now() + timeoutMs;
+        let settled = false;
 
-    while (Date.now() < deadline) {
-      const snapshot = await waitForStableFile(filePath, deadline);
-      if (!snapshot) {
-        return;
-      }
+        while (Date.now() < deadline) {
+          const snapshot = await waitForStableFile(filePath, deadline);
+          if (!snapshot) {
+            settled = true;
+            break;
+          }
 
-      const result = await processFile(filePath, snapshot);
-      if (!result || !result.changed) {
-        return;
-      }
+          const result = await processFile(filePath, snapshot);
+          if (!result || !result.changed) {
+            settled = true;
+            break;
+          }
+        }
+
+        if (!settled && !pendingRerun.has(key)) {
+          logger.warn(`⏭️  El archivo cambió mientras esperaba para moverse: ${path.basename(filePath)}`);
+        }
+      } while (pendingRerun.has(key));
+    } finally {
+      inFlightStability.delete(key);
     }
-
-    logger.warn(`⏭️  El archivo cambió mientras esperaba para moverse: ${path.basename(filePath)}`);
-  })().finally(() => {
-    inFlightStability.delete(key);
-    if (pendingRerun.delete(key)) {
-      processWhenStable(filePath);
-    }
-  });
+  })();
 
   inFlightStability.set(key, run);
   stabilityWork = Promise.all([stabilityWork, run]).then(
