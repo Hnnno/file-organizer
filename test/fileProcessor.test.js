@@ -128,6 +128,45 @@ describe('fileProcessor', () => {
     process.env.CHOKIDAR_STABILITY_MS = previousStability;
   });
 
+  it('no bloquea otros movimientos si un archivo nunca se estabiliza', async () => {
+    const previousStability = process.env.CHOKIDAR_STABILITY_MS;
+    const previousTimeout = process.env.FILE_STABLE_TIMEOUT_MS;
+    process.env.CHOKIDAR_STABILITY_MS = '120';
+    process.env.FILE_STABLE_TIMEOUT_MS = '280';
+
+    const dir = path.join(env.inputDir, 'inestable');
+    const stuck = path.join(dir, 'stuck.txt');
+    const ready = path.join(dir, 'listo.txt');
+    const other = path.join(env.inputDir, 'otro.pdf');
+    await fs.ensureDir(dir);
+    await fs.writeFile(stuck, 'a');
+    await fs.writeFile(ready, 'ok');
+    await fs.writeFile(other, 'pdf');
+
+    const timer = setInterval(() => {
+      fs.appendFile(stuck, 'x').catch(() => {});
+    }, 40);
+
+    const walking = processDirectory(dir);
+    await processFile(other);
+
+    assert.equal(await fs.pathExists(path.join(env.outputDir, 'pdf', 'otro.pdf')), true);
+
+    await walking;
+    clearInterval(timer);
+
+    assert.equal(await fs.pathExists(path.join(env.outputDir, 'txt', 'listo.txt')), true);
+    assert.equal(await fs.pathExists(stuck), true);
+    assert.equal(await fs.pathExists(path.join(env.outputDir, 'txt', 'stuck.txt')), false);
+
+    process.env.CHOKIDAR_STABILITY_MS = previousStability;
+    if (previousTimeout === undefined) {
+      delete process.env.FILE_STABLE_TIMEOUT_MS;
+    } else {
+      process.env.FILE_STABLE_TIMEOUT_MS = previousTimeout;
+    }
+  });
+
   it('recorre directorios nuevos y omite ocultos y symlinks', async () => {
     const dir = path.join(env.inputDir, 'lote');
     await fs.ensureDir(dir);

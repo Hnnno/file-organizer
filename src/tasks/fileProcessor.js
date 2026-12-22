@@ -7,6 +7,7 @@ const { getExtensionInfo } = require('../utils/extensions');
 const { getPaths, isPathInside, isSameOrInside } = require('../config');
 
 let processingChain = Promise.resolve();
+let walkChain = Promise.resolve();
 
 function enqueue(task) {
   const run = processingChain.then(task, task);
@@ -19,16 +20,31 @@ function enqueue(task) {
   return run;
 }
 
+function enqueueWalk(task) {
+  const run = walkChain.then(task, task);
+  walkChain = run.then(
+    () => undefined,
+    (err) => {
+      logger.error(`Error recorriendo carpetas: ${err.message}`);
+    }
+  );
+  return run;
+}
+
 function waitForIdle() {
-  return processingChain;
+  return Promise.all([walkChain, processingChain]).then(() => undefined);
 }
 
 function getWriteFinishOptions() {
   const stabilityFromEnv = Number(process.env.CHOKIDAR_STABILITY_MS);
+  const timeoutFromEnv = Number(process.env.FILE_STABLE_TIMEOUT_MS);
   const stabilityThreshold = Number.isFinite(stabilityFromEnv) && stabilityFromEnv >= 0
     ? stabilityFromEnv
     : 1000;
-  return { stabilityThreshold, pollInterval: 100 };
+  const timeoutMs = Number.isFinite(timeoutFromEnv) && timeoutFromEnv >= 0
+    ? timeoutFromEnv
+    : 30000;
+  return { stabilityThreshold, pollInterval: 100, timeoutMs };
 }
 
 function sleep(ms) {
@@ -36,15 +52,21 @@ function sleep(ms) {
 }
 
 async function waitForStableFile(filePath) {
-  const { stabilityThreshold, pollInterval } = getWriteFinishOptions();
+  const { stabilityThreshold, pollInterval, timeoutMs } = getWriteFinishOptions();
   if (stabilityThreshold === 0) {
     return true;
   }
 
+  const startedAt = Date.now();
   let previous = null;
   let stableFor = 0;
 
   while (stableFor < stabilityThreshold) {
+    if (Date.now() - startedAt >= timeoutMs) {
+      logger.warn(`⏭️  Tiempo de espera agotado esperando estabilidad: ${path.basename(filePath)}`);
+      return false;
+    }
+
     let stats;
     try {
       stats = await fs.promises.lstat(filePath);
@@ -207,67 +229,85 @@ async function processFileNow(filePath) {
   }
 }
 
-async function walkDirectory(dirPath) {
+async function collectRegularFiles(dirPath, files) {
   const { inputDir, outputDir, logDir } = getPaths();
   const resolvedDir = path.resolve(dirPath);
 
+  if (isSameOrInside(outputDir, resolvedDir) || isSameOrInside(logDir, resolvedDir)) {
+    return;
+  }
+
+  let dirStats;
   try {
-    if (isSameOrInside(outputDir, resolvedDir) || isSameOrInside(logDir, resolvedDir)) {
-      return;
-    }
+    dirStats = await fs.promises.lstat(resolvedDir);
+  } catch (err) {
+    if (err.code === 'ENOENT') return;
+    throw err;
+  }
 
-    let dirStats;
+  if (dirStats.isSymbolicLink() || !dirStats.isDirectory()) {
+    logger.warn(`⏭️  Ignorado (no es un directorio regular): ${resolvedDir}`);
+    return;
+  }
+
+  const realInput = await fs.promises.realpath(inputDir);
+  const realDir = await fs.promises.realpath(resolvedDir);
+  if (realDir !== realInput && !isPathInside(realInput, realDir)) {
+    logger.warn(`⏭️  Ignorado (directorio fuera de INPUT_DIR): ${resolvedDir}`);
+    return;
+  }
+
+  const entries = await fs.promises.readdir(resolvedDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const fullPath = path.join(resolvedDir, entry.name);
+
     try {
-      dirStats = await fs.promises.lstat(resolvedDir);
+      if (entry.name.startsWith('.')) {
+        continue;
+      }
+
+      if (entry.isSymbolicLink()) {
+        logger.warn(`⏭️  Ignorado (symlink): ${entry.name}`);
+        continue;
+      }
+
+      if (entry.isDirectory()) {
+        await collectRegularFiles(fullPath, files);
+        continue;
+      }
+
+      if (entry.isFile()) {
+        files.push(fullPath);
+      }
     } catch (err) {
-      if (err.code === 'ENOENT') return;
-      throw err;
+      if (err.code === 'ENOENT') {
+        continue;
+      }
+      logger.error(`❌ Error procesando ${entry.name}: ${err.message}`);
     }
+  }
+}
 
-    if (dirStats.isSymbolicLink() || !dirStats.isDirectory()) {
-      logger.warn(`⏭️  Ignorado (no es un directorio regular): ${resolvedDir}`);
-      return;
-    }
+async function walkDirectory(dirPath) {
+  const resolvedDir = path.resolve(dirPath);
 
-    const realInput = await fs.promises.realpath(inputDir);
-    const realDir = await fs.promises.realpath(resolvedDir);
-    if (realDir !== realInput && !isPathInside(realInput, realDir)) {
-      logger.warn(`⏭️  Ignorado (directorio fuera de INPUT_DIR): ${resolvedDir}`);
-      return;
-    }
+  try {
+    const files = [];
+    await collectRegularFiles(resolvedDir, files);
 
-    const entries = await fs.promises.readdir(resolvedDir, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = path.join(resolvedDir, entry.name);
-
+    await Promise.all(files.map(async (fullPath) => {
       try {
-        if (entry.name.startsWith('.')) {
-          continue;
-        }
-
-        if (entry.isSymbolicLink()) {
-          logger.warn(`⏭️  Ignorado (symlink): ${entry.name}`);
-          continue;
-        }
-
-        if (entry.isDirectory()) {
-          await walkDirectory(fullPath);
-          continue;
-        }
-
-        if (entry.isFile()) {
-          const stable = await waitForStableFile(fullPath);
-          if (stable) {
-            await processFileNow(fullPath);
-          }
+        const stable = await waitForStableFile(fullPath);
+        if (stable) {
+          await processFile(fullPath);
         }
       } catch (err) {
         if (err.code === 'ENOENT') {
-          continue;
+          return;
         }
-        logger.error(`❌ Error procesando ${entry.name}: ${err.message}`);
+        logger.error(`❌ Error procesando ${path.basename(fullPath)}: ${err.message}`);
       }
-    }
+    }));
   } catch (err) {
     if (err.code === 'ENOENT') {
       return;
@@ -281,7 +321,7 @@ function processFile(filePath) {
 }
 
 function processDirectory(dirPath) {
-  return enqueue(() => walkDirectory(dirPath));
+  return enqueueWalk(() => walkDirectory(dirPath));
 }
 
 module.exports = {

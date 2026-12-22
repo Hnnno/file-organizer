@@ -24,7 +24,12 @@ async function shutdown(signal) {
   logger.info(`Señal ${signal} recibida. Cerrando watcher...`);
   try {
     await watcher.close();
-    await waitForIdle();
+    await Promise.race([
+      waitForIdle(),
+      new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('tiempo de espera agotado al drenar la cola')), 35000);
+      }),
+    ]);
     logger.info('Watcher cerrado correctamente');
     process.exit(0);
   } catch (err) {
