@@ -1,9 +1,16 @@
 const { createLogger, format, transports } = require('winston');
 const path = require('path');
 const fse = require('fs-extra');
+const { getPaths } = require('../config');
 
-const LOG_DIR = process.env.LOG_DIR || './logs';
-fse.ensureDirSync(LOG_DIR);
+const { logDir } = getPaths();
+fse.ensureDirSync(logDir);
+
+const fileRotation = {
+  maxsize: 5 * 1024 * 1024, // 5MB
+  maxFiles: 5,
+  tailable: true,
+};
 
 const logger = createLogger({
   level: 'info',
@@ -12,7 +19,6 @@ const logger = createLogger({
     format.printf(({ timestamp, level, message }) => `[${timestamp}] ${level.toUpperCase()}: ${message}`)
   ),
   transports: [
-    // Consola con colores
     new transports.Console({
       format: format.combine(
         format.colorize(),
@@ -20,17 +26,14 @@ const logger = createLogger({
         format.printf(({ timestamp, level, message }) => `[${timestamp}] ${level}: ${message}`)
       ),
     }),
-    // Archivo general
     new transports.File({
-      filename: path.join(LOG_DIR, 'app.log'),
-      maxsize: 5 * 1024 * 1024, // 5MB
-      maxFiles: 5,
-      tailable: true,
+      filename: path.join(logDir, 'app.log'),
+      ...fileRotation,
     }),
-    // Archivo solo errores
     new transports.File({
-      filename: path.join(LOG_DIR, 'errors.log'),
+      filename: path.join(logDir, 'errors.log'),
       level: 'error',
+      ...fileRotation,
     }),
   ],
 });

@@ -3,9 +3,13 @@
   "version": "1.0.0",
   "description": "Automatización: organiza archivos en subcarpetas por extensión al detectar cambios",
   "main": "index.js",
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "start": "node index.js",
-    "dev": "nodemon index.js"
+    "dev": "nodemon index.js",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "chokidar": "^3.6.0",
