@@ -283,10 +283,12 @@ async function processFileNow(filePath, expectedSnapshot) {
 }
 
 const inFlightStability = new Map();
+const pendingRerun = new Set();
 
 async function processWhenStable(filePath) {
   const key = path.resolve(filePath);
   if (inFlightStability.has(key)) {
+    pendingRerun.add(key);
     return inFlightStability.get(key);
   }
 
@@ -309,6 +311,9 @@ async function processWhenStable(filePath) {
     logger.warn(`⏭️  El archivo cambió mientras esperaba para moverse: ${path.basename(filePath)}`);
   })().finally(() => {
     inFlightStability.delete(key);
+    if (pendingRerun.delete(key)) {
+      processWhenStable(filePath);
+    }
   });
 
   inFlightStability.set(key, run);

@@ -8,6 +8,7 @@ const env = createTempEnv('fo-processor-');
 const {
   processFile,
   processDirectory,
+  processWhenStable,
   resolveConflict,
   waitForIdle,
 } = require('../src/tasks/fileProcessor');
@@ -181,6 +182,36 @@ describe('fileProcessor', () => {
     await processDirectory(dir);
 
     assert.equal(await fs.pathExists(path.join(env.outputDir, 'txt', 'estable.txt')), true);
+    process.env.CHOKIDAR_STABILITY_MS = previousStability;
+    if (previousTimeout === undefined) {
+      delete process.env.FILE_STABLE_TIMEOUT_MS;
+    } else {
+      process.env.FILE_STABLE_TIMEOUT_MS = previousTimeout;
+    }
+  });
+
+  it('reintenta si llega otro evento mientras el archivo ya se está procesando', async () => {
+    const previousStability = process.env.CHOKIDAR_STABILITY_MS;
+    const previousTimeout = process.env.FILE_STABLE_TIMEOUT_MS;
+    process.env.CHOKIDAR_STABILITY_MS = '80';
+    process.env.FILE_STABLE_TIMEOUT_MS = '220';
+
+    const src = path.join(env.inputDir, 'reintento.txt');
+    await fs.writeFile(src, 'a');
+
+    const timer = setInterval(() => {
+      fs.appendFile(src, 'b').catch(() => {});
+    }, 30);
+
+    const first = processWhenStable(src);
+    const second = processWhenStable(src);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    clearInterval(timer);
+
+    await Promise.all([first, second]);
+    await waitForIdle();
+
+    assert.equal(await fs.pathExists(path.join(env.outputDir, 'txt', 'reintento.txt')), true);
     process.env.CHOKIDAR_STABILITY_MS = previousStability;
     if (previousTimeout === undefined) {
       delete process.env.FILE_STABLE_TIMEOUT_MS;
