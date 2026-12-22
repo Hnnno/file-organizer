@@ -1,57 +1,92 @@
-const path = require('path');
 const fs = require('fs');
+const path = require('path');
+const logger = require('./logger');
+const { getExtensionInfo } = require('./extensions');
 
-// ─── Configuración de filtros ──────────────────────────────────────────────
-// Editar estas variables para personalizar qué archivos se procesan.
+const DEFAULT_BLOCKED_EXTENSIONS = ['.tmp', '.part', '.crdownload'];
+const DEFAULT_IGNORED_PREFIXES = ['~', '.'];
 
-// Extensiones permitidas. Dejar vacío [] para permitir todas.
-const ALLOWED_EXTENSIONS = process.env.ALLOWED_EXTENSIONS
-  ? process.env.ALLOWED_EXTENSIONS.split(',').map((e) => e.trim().toLowerCase())
-  : [];
+let invalidMaxAgeWarned = false;
 
-// Extensiones bloqueadas. Tiene prioridad sobre ALLOWED_EXTENSIONS.
-const BLOCKED_EXTENSIONS = process.env.BLOCKED_EXTENSIONS
-  ? process.env.BLOCKED_EXTENSIONS.split(',').map((e) => e.trim().toLowerCase())
-  : ['.tmp', '.part', '.crdownload'];
+function normalizeExtension(ext) {
+  const trimmed = String(ext).trim().toLowerCase();
+  if (!trimmed) return '';
+  return trimmed.startsWith('.') ? trimmed : `.${trimmed}`;
+}
 
-// Prefijos de nombre ignorados.
-const IGNORED_PREFIXES = process.env.IGNORED_PREFIXES
-  ? process.env.IGNORED_PREFIXES.split(',').map((p) => p.trim())
-  : ['~', '.'];
+function parseExtensionList(raw, defaultsWhenUndefined) {
+  if (raw === undefined) {
+    return defaultsWhenUndefined ? [...defaultsWhenUndefined] : [];
+  }
 
-// Antigüedad máxima en días. 0 = sin límite.
-const MAX_AGE_DAYS = parseInt(process.env.MAX_AGE_DAYS || '0', 10);
+  return raw
+    .split(',')
+    .map(normalizeExtension)
+    .filter(Boolean);
+}
 
-// ─── Lógica de filtrado ────────────────────────────────────────────────────
+function parseIgnoredPrefixes(raw) {
+  if (raw === undefined) {
+    return [...DEFAULT_IGNORED_PREFIXES];
+  }
+
+  return raw
+    .split(',')
+    .map((prefix) => prefix.trim())
+    .filter(Boolean);
+}
+
+function parseMaxAgeDays(raw) {
+  if (raw === undefined || String(raw).trim() === '') {
+    return 0;
+  }
+
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) {
+    if (!invalidMaxAgeWarned) {
+      logger.warn(`MAX_AGE_DAYS inválido ("${raw}"). Se usará 0 (filtro de antigüedad desactivado).`);
+      invalidMaxAgeWarned = true;
+    }
+    return 0;
+  }
+
+  return value;
+}
+
+function getFilterConfig() {
+  return {
+    allowedExtensions: parseExtensionList(process.env.ALLOWED_EXTENSIONS, []),
+    blockedExtensions: parseExtensionList(process.env.BLOCKED_EXTENSIONS, DEFAULT_BLOCKED_EXTENSIONS),
+    ignoredPrefixes: parseIgnoredPrefixes(process.env.IGNORED_PREFIXES),
+    maxAgeDays: parseMaxAgeDays(process.env.MAX_AGE_DAYS),
+  };
+}
 
 function matchesFilter(filePath) {
   const fileName = path.basename(filePath);
-  const ext = path.extname(fileName).toLowerCase();
+  const { ext } = getExtensionInfo(fileName);
+  const { allowedExtensions, blockedExtensions, ignoredPrefixes, maxAgeDays } = getFilterConfig();
 
-  // Filtro por prefijo de nombre
-  for (const prefix of IGNORED_PREFIXES) {
+  for (const prefix of ignoredPrefixes) {
     if (fileName.startsWith(prefix)) {
       return { allowed: false, reason: `nombre empieza con "${prefix}"` };
     }
   }
 
-  // Filtro por extensión bloqueada
-  if (BLOCKED_EXTENSIONS.includes(ext)) {
+  if (ext && blockedExtensions.includes(ext)) {
     return { allowed: false, reason: `extensión bloqueada (${ext})` };
   }
 
-  // Filtro por extensión permitida
-  if (ALLOWED_EXTENSIONS.length > 0 && !ALLOWED_EXTENSIONS.includes(ext)) {
-    return { allowed: false, reason: `extensión no permitida (${ext})` };
+  if (allowedExtensions.length > 0 && !allowedExtensions.includes(ext)) {
+    return { allowed: false, reason: `extensión no permitida (${ext || 'sin extensión'})` };
   }
 
-  // Filtro por antigüedad
-  if (MAX_AGE_DAYS > 0) {
+  if (maxAgeDays > 0) {
     try {
-      const stats = fs.statSync(filePath);
+      const stats = fs.lstatSync(filePath);
       const ageMs = Date.now() - stats.mtimeMs;
       const ageDays = ageMs / (1000 * 60 * 60 * 24);
-      if (ageDays > MAX_AGE_DAYS) {
+      if (ageDays > maxAgeDays) {
         return { allowed: false, reason: `archivo demasiado antiguo (${Math.floor(ageDays)} días)` };
       }
     } catch {
@@ -62,4 +97,9 @@ function matchesFilter(filePath) {
   return { allowed: true };
 }
 
-module.exports = { matchesFilter };
+module.exports = {
+  matchesFilter,
+  getFilterConfig,
+  normalizeExtension,
+  parseMaxAgeDays,
+};
