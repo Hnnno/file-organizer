@@ -10,6 +10,7 @@ const hiddenInput = path.join(hiddenRoot, 'inbox');
 fs.ensureDirSync(hiddenInput);
 
 const { shouldIgnore, startWatcher } = require('../src/watcher');
+const { waitForIdle } = require('../src/tasks/fileProcessor');
 
 describe('watcher', () => {
   let watcher;
@@ -17,6 +18,7 @@ describe('watcher', () => {
   after(async () => {
     if (watcher) {
       await watcher.close();
+      await waitForIdle();
     }
     await fs.remove(env.root);
   });

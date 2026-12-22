@@ -5,7 +5,12 @@ const path = require('path');
 const { createTempEnv } = require('./helpers');
 
 const env = createTempEnv('fo-processor-');
-const { processFile, processDirectory, resolveConflict } = require('../src/tasks/fileProcessor');
+const {
+  processFile,
+  processDirectory,
+  resolveConflict,
+  waitForIdle,
+} = require('../src/tasks/fileProcessor');
 
 describe('fileProcessor', () => {
   after(async () => {
@@ -94,6 +99,33 @@ describe('fileProcessor', () => {
     await fs.writeFile(src, 'archive');
     await processFile(src);
     assert.equal(await fs.pathExists(path.join(env.outputDir, 'tar.gz', 'datos.tar.gz')), true);
+  });
+
+  it('espera a que un archivo deje de crecer antes de moverlo desde una carpeta', async () => {
+    const previousStability = process.env.CHOKIDAR_STABILITY_MS;
+    process.env.CHOKIDAR_STABILITY_MS = '150';
+
+    const dir = path.join(env.inputDir, 'copia');
+    const src = path.join(dir, 'grande.bin');
+    await fs.ensureDir(dir);
+    await fs.writeFile(src, 'a');
+
+    const writer = (async () => {
+      for (let i = 0; i < 4; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        await fs.appendFile(src, 'b');
+      }
+    })();
+
+    const processing = processDirectory(dir);
+    await writer;
+    await processing;
+    await waitForIdle();
+
+    const dest = path.join(env.outputDir, 'bin', 'grande.bin');
+    assert.equal(await fs.pathExists(dest), true);
+    assert.equal(await fs.readFile(dest, 'utf8'), 'abbbb');
+    process.env.CHOKIDAR_STABILITY_MS = previousStability;
   });
 
   it('recorre directorios nuevos y omite ocultos y symlinks', async () => {

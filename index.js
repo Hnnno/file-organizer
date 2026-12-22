@@ -5,6 +5,7 @@ ensureRuntimeDirs();
 
 const logger = require('./src/utils/logger');
 const { startWatcher } = require('./src/watcher');
+const { waitForIdle } = require('./src/tasks/fileProcessor');
 
 const { inputDir, outputDir } = getPaths();
 
@@ -23,6 +24,7 @@ async function shutdown(signal) {
   logger.info(`Señal ${signal} recibida. Cerrando watcher...`);
   try {
     await watcher.close();
+    await waitForIdle();
     logger.info('Watcher cerrado correctamente');
     process.exit(0);
   } catch (err) {

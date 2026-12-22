@@ -12,9 +12,66 @@ function enqueue(task) {
   const run = processingChain.then(task, task);
   processingChain = run.then(
     () => undefined,
-    () => undefined
+    (err) => {
+      logger.error(`Error en la cola de procesamiento: ${err.message}`);
+    }
   );
   return run;
+}
+
+function waitForIdle() {
+  return processingChain;
+}
+
+function getWriteFinishOptions() {
+  const stabilityFromEnv = Number(process.env.CHOKIDAR_STABILITY_MS);
+  const stabilityThreshold = Number.isFinite(stabilityFromEnv) && stabilityFromEnv >= 0
+    ? stabilityFromEnv
+    : 1000;
+  return { stabilityThreshold, pollInterval: 100 };
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForStableFile(filePath) {
+  const { stabilityThreshold, pollInterval } = getWriteFinishOptions();
+  if (stabilityThreshold === 0) {
+    return true;
+  }
+
+  let previous = null;
+  let stableFor = 0;
+
+  while (stableFor < stabilityThreshold) {
+    let stats;
+    try {
+      stats = await fs.promises.lstat(filePath);
+    } catch (err) {
+      if (err.code === 'ENOENT') {
+        return false;
+      }
+      throw err;
+    }
+
+    if (stats.isSymbolicLink() || !stats.isFile()) {
+      return false;
+    }
+
+    if (previous && previous.size === stats.size && previous.mtimeMs === stats.mtimeMs) {
+      stableFor += pollInterval;
+    } else {
+      stableFor = 0;
+    }
+
+    previous = stats;
+    if (stableFor < stabilityThreshold) {
+      await sleep(pollInterval);
+    }
+  }
+
+  return true;
 }
 
 async function inspectRegularFile(filePath) {
@@ -72,13 +129,23 @@ function isNameConflict(err) {
 async function moveExclusive(srcPath, destPath) {
   try {
     await fs.promises.link(srcPath, destPath);
-    await fs.promises.unlink(srcPath);
   } catch (err) {
-    if (err.code !== 'EXDEV') {
+    if (isNameConflict(err) || err.code === 'ENOENT') {
       throw err;
     }
-    await fse.move(srcPath, destPath, { overwrite: false });
+
+    try {
+      await fs.promises.copyFile(srcPath, destPath, fs.constants.COPYFILE_EXCL);
+    } catch (copyErr) {
+      if (isNameConflict(copyErr) || copyErr.code === 'ENOENT') {
+        throw copyErr;
+      }
+      await fse.move(srcPath, destPath, { overwrite: false });
+      return;
+    }
   }
+
+  await fs.promises.unlink(srcPath);
 }
 
 async function moveWithRetry(srcPath, destDir, fileName) {
@@ -108,26 +175,27 @@ async function moveWithRetry(srcPath, destDir, fileName) {
 
 async function processFileNow(filePath) {
   const fileName = path.basename(filePath);
-  const inspection = await inspectRegularFile(filePath);
-
-  if (!inspection.ok) {
-    if (!inspection.skip) {
-      logger.warn(`⏭️  Ignorado (${inspection.reason}): ${fileName}`);
-    }
-    return;
-  }
-
-  const filterResult = matchesFilter(filePath);
-  if (!filterResult.allowed) {
-    logger.warn(`⏭️  Ignorado (${filterResult.reason}): ${fileName}`);
-    return;
-  }
-
-  const { outputDir } = getPaths();
-  const { folder } = getExtensionInfo(fileName);
-  const destDir = path.join(outputDir, folder);
 
   try {
+    const inspection = await inspectRegularFile(filePath);
+
+    if (!inspection.ok) {
+      if (!inspection.skip) {
+        logger.warn(`⏭️  Ignorado (${inspection.reason}): ${fileName}`);
+      }
+      return;
+    }
+
+    const filterResult = matchesFilter(filePath);
+    if (!filterResult.allowed) {
+      logger.warn(`⏭️  Ignorado (${filterResult.reason}): ${fileName}`);
+      return;
+    }
+
+    const { outputDir } = getPaths();
+    const { folder } = getExtensionInfo(fileName);
+    const destDir = path.join(outputDir, folder);
+
     await fse.ensureDir(destDir);
     const finalPath = await moveWithRetry(filePath, destDir, fileName);
     logger.info(`✅ Movido → ${path.relative(getPaths().projectRoot, finalPath)}`);
@@ -143,51 +211,68 @@ async function walkDirectory(dirPath) {
   const { inputDir, outputDir, logDir } = getPaths();
   const resolvedDir = path.resolve(dirPath);
 
-  if (isSameOrInside(outputDir, resolvedDir) || isSameOrInside(logDir, resolvedDir)) {
-    return;
-  }
-
-  let dirStats;
   try {
-    dirStats = await fs.promises.lstat(resolvedDir);
+    if (isSameOrInside(outputDir, resolvedDir) || isSameOrInside(logDir, resolvedDir)) {
+      return;
+    }
+
+    let dirStats;
+    try {
+      dirStats = await fs.promises.lstat(resolvedDir);
+    } catch (err) {
+      if (err.code === 'ENOENT') return;
+      throw err;
+    }
+
+    if (dirStats.isSymbolicLink() || !dirStats.isDirectory()) {
+      logger.warn(`⏭️  Ignorado (no es un directorio regular): ${resolvedDir}`);
+      return;
+    }
+
+    const realInput = await fs.promises.realpath(inputDir);
+    const realDir = await fs.promises.realpath(resolvedDir);
+    if (realDir !== realInput && !isPathInside(realInput, realDir)) {
+      logger.warn(`⏭️  Ignorado (directorio fuera de INPUT_DIR): ${resolvedDir}`);
+      return;
+    }
+
+    const entries = await fs.promises.readdir(resolvedDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(resolvedDir, entry.name);
+
+      try {
+        if (entry.name.startsWith('.')) {
+          continue;
+        }
+
+        if (entry.isSymbolicLink()) {
+          logger.warn(`⏭️  Ignorado (symlink): ${entry.name}`);
+          continue;
+        }
+
+        if (entry.isDirectory()) {
+          await walkDirectory(fullPath);
+          continue;
+        }
+
+        if (entry.isFile()) {
+          const stable = await waitForStableFile(fullPath);
+          if (stable) {
+            await processFileNow(fullPath);
+          }
+        }
+      } catch (err) {
+        if (err.code === 'ENOENT') {
+          continue;
+        }
+        logger.error(`❌ Error procesando ${entry.name}: ${err.message}`);
+      }
+    }
   } catch (err) {
-    if (err.code === 'ENOENT') return;
-    throw err;
-  }
-
-  if (dirStats.isSymbolicLink() || !dirStats.isDirectory()) {
-    logger.warn(`⏭️  Ignorado (no es un directorio regular): ${resolvedDir}`);
-    return;
-  }
-
-  const realInput = await fs.promises.realpath(inputDir);
-  const realDir = await fs.promises.realpath(resolvedDir);
-  if (realDir !== realInput && !isPathInside(realInput, realDir)) {
-    logger.warn(`⏭️  Ignorado (directorio fuera de INPUT_DIR): ${resolvedDir}`);
-    return;
-  }
-
-  const entries = await fs.promises.readdir(resolvedDir, { withFileTypes: true });
-  for (const entry of entries) {
-    const fullPath = path.join(resolvedDir, entry.name);
-
-    if (entry.name.startsWith('.')) {
-      continue;
+    if (err.code === 'ENOENT') {
+      return;
     }
-
-    if (entry.isSymbolicLink()) {
-      logger.warn(`⏭️  Ignorado (symlink): ${entry.name}`);
-      continue;
-    }
-
-    if (entry.isDirectory()) {
-      await walkDirectory(fullPath);
-      continue;
-    }
-
-    if (entry.isFile()) {
-      await processFileNow(fullPath);
-    }
+    logger.error(`❌ Error recorriendo ${resolvedDir}: ${err.message}`);
   }
 }
 
@@ -204,4 +289,6 @@ module.exports = {
   processDirectory,
   resolveConflict,
   inspectRegularFile,
+  waitForIdle,
+  waitForStableFile,
 };
