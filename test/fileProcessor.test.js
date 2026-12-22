@@ -167,6 +167,28 @@ describe('fileProcessor', () => {
     }
   });
 
+  it('procesa archivos estables aunque el timeout sea menor que la ventana de estabilidad', async () => {
+    const previousStability = process.env.CHOKIDAR_STABILITY_MS;
+    const previousTimeout = process.env.FILE_STABLE_TIMEOUT_MS;
+    process.env.CHOKIDAR_STABILITY_MS = '180';
+    process.env.FILE_STABLE_TIMEOUT_MS = '40';
+
+    const dir = path.join(env.inputDir, 'timeout-corto');
+    const src = path.join(dir, 'estable.txt');
+    await fs.ensureDir(dir);
+    await fs.writeFile(src, 'ok');
+
+    await processDirectory(dir);
+
+    assert.equal(await fs.pathExists(path.join(env.outputDir, 'txt', 'estable.txt')), true);
+    process.env.CHOKIDAR_STABILITY_MS = previousStability;
+    if (previousTimeout === undefined) {
+      delete process.env.FILE_STABLE_TIMEOUT_MS;
+    } else {
+      process.env.FILE_STABLE_TIMEOUT_MS = previousTimeout;
+    }
+  });
+
   it('recorre directorios nuevos y omite ocultos y symlinks', async () => {
     const dir = path.join(env.inputDir, 'lote');
     await fs.ensureDir(dir);

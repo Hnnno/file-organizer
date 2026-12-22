@@ -41,59 +41,71 @@ function getWriteFinishOptions() {
   const stabilityThreshold = Number.isFinite(stabilityFromEnv) && stabilityFromEnv >= 0
     ? stabilityFromEnv
     : 1000;
-  const timeoutMs = Number.isFinite(timeoutFromEnv) && timeoutFromEnv >= 0
+  const configuredTimeout = Number.isFinite(timeoutFromEnv) && timeoutFromEnv >= 0
     ? timeoutFromEnv
     : 30000;
-  return { stabilityThreshold, pollInterval: 100, timeoutMs };
+  const pollInterval = 100;
+  const timeoutMs = Math.max(configuredTimeout, stabilityThreshold + pollInterval);
+  return { stabilityThreshold, pollInterval, timeoutMs };
 }
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function readRegularStats(filePath) {
+  try {
+    const stats = await fs.promises.lstat(filePath);
+    if (stats.isSymbolicLink() || !stats.isFile()) {
+      return null;
+    }
+    return { size: stats.size, mtimeMs: stats.mtimeMs };
+  } catch (err) {
+    if (err.code === 'ENOENT') {
+      return null;
+    }
+    throw err;
+  }
+}
+
+function sameSnapshot(left, right) {
+  return Boolean(left && right && left.size === right.size && left.mtimeMs === right.mtimeMs);
+}
+
 async function waitForStableFile(filePath) {
   const { stabilityThreshold, pollInterval, timeoutMs } = getWriteFinishOptions();
   if (stabilityThreshold === 0) {
-    return true;
+    return readRegularStats(filePath);
   }
 
   const startedAt = Date.now();
   let previous = null;
-  let stableFor = 0;
+  let stableSince = null;
 
-  while (stableFor < stabilityThreshold) {
-    if (Date.now() - startedAt >= timeoutMs) {
-      logger.warn(`⏭️  Tiempo de espera agotado esperando estabilidad: ${path.basename(filePath)}`);
-      return false;
+  while (true) {
+    const snapshot = await readRegularStats(filePath);
+    if (!snapshot) {
+      return null;
     }
 
-    let stats;
-    try {
-      stats = await fs.promises.lstat(filePath);
-    } catch (err) {
-      if (err.code === 'ENOENT') {
-        return false;
+    const now = Date.now();
+    if (sameSnapshot(previous, snapshot)) {
+      if (stableSince !== null && now - stableSince >= stabilityThreshold) {
+        return snapshot;
       }
-      throw err;
-    }
-
-    if (stats.isSymbolicLink() || !stats.isFile()) {
-      return false;
-    }
-
-    if (previous && previous.size === stats.size && previous.mtimeMs === stats.mtimeMs) {
-      stableFor += pollInterval;
     } else {
-      stableFor = 0;
+      stableSince = now;
     }
 
-    previous = stats;
-    if (stableFor < stabilityThreshold) {
-      await sleep(pollInterval);
+    previous = snapshot;
+
+    if (now - startedAt >= timeoutMs) {
+      logger.warn(`⏭️  Tiempo de espera agotado esperando estabilidad: ${path.basename(filePath)}`);
+      return null;
     }
+
+    await sleep(pollInterval);
   }
-
-  return true;
 }
 
 async function inspectRegularFile(filePath) {
@@ -195,7 +207,7 @@ async function moveWithRetry(srcPath, destDir, fileName) {
   throw new Error(`No se pudo resolver un nombre libre para ${fileName}`);
 }
 
-async function processFileNow(filePath) {
+async function processFileNow(filePath, expectedSnapshot) {
   const fileName = path.basename(filePath);
 
   try {
@@ -205,13 +217,26 @@ async function processFileNow(filePath) {
       if (!inspection.skip) {
         logger.warn(`⏭️  Ignorado (${inspection.reason}): ${fileName}`);
       }
-      return;
+      return { changed: false };
+    }
+
+    const currentSnapshot = await readRegularStats(filePath);
+    if (!currentSnapshot) {
+      return { changed: false };
+    }
+    if (expectedSnapshot && !sameSnapshot(expectedSnapshot, currentSnapshot)) {
+      return { changed: true };
     }
 
     const filterResult = matchesFilter(filePath);
     if (!filterResult.allowed) {
       logger.warn(`⏭️  Ignorado (${filterResult.reason}): ${fileName}`);
-      return;
+      return { changed: false };
+    }
+
+    const latestSnapshot = await readRegularStats(filePath);
+    if (!sameSnapshot(currentSnapshot, latestSnapshot)) {
+      return { changed: true };
     }
 
     const { outputDir } = getPaths();
@@ -221,12 +246,33 @@ async function processFileNow(filePath) {
     await fse.ensureDir(destDir);
     const finalPath = await moveWithRetry(filePath, destDir, fileName);
     logger.info(`✅ Movido → ${path.relative(getPaths().projectRoot, finalPath)}`);
+    return { changed: false };
   } catch (err) {
     if (err.code === 'ENOENT') {
-      return;
+      return { changed: false };
     }
     logger.error(`❌ Error procesando ${fileName}: ${err.message}`);
+    return { changed: false };
   }
+}
+
+async function processWhenStable(filePath) {
+  const { timeoutMs } = getWriteFinishOptions();
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() <= deadline) {
+    const snapshot = await waitForStableFile(filePath);
+    if (!snapshot) {
+      return;
+    }
+
+    const result = await processFile(filePath, snapshot);
+    if (!result || !result.changed) {
+      return;
+    }
+  }
+
+  logger.warn(`⏭️  El archivo cambió mientras esperaba para moverse: ${path.basename(filePath)}`);
 }
 
 async function collectRegularFiles(dirPath, files) {
@@ -297,10 +343,7 @@ async function walkDirectory(dirPath) {
 
     await Promise.all(files.map(async (fullPath) => {
       try {
-        const stable = await waitForStableFile(fullPath);
-        if (stable) {
-          await processFile(fullPath);
-        }
+        await processWhenStable(fullPath);
       } catch (err) {
         if (err.code === 'ENOENT') {
           return;
@@ -316,8 +359,8 @@ async function walkDirectory(dirPath) {
   }
 }
 
-function processFile(filePath) {
-  return enqueue(() => processFileNow(filePath));
+function processFile(filePath, expectedSnapshot) {
+  return enqueue(() => processFileNow(filePath, expectedSnapshot));
 }
 
 function processDirectory(dirPath) {
