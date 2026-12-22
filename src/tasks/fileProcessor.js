@@ -31,8 +31,10 @@ function enqueueWalk(task) {
   return run;
 }
 
+let stabilityWork = Promise.resolve();
+
 function waitForIdle() {
-  return Promise.all([walkChain, processingChain]).then(() => undefined);
+  return Promise.all([walkChain, processingChain, stabilityWork]).then(() => undefined);
 }
 
 function getWriteFinishOptions() {
@@ -72,13 +74,13 @@ function sameSnapshot(left, right) {
   return Boolean(left && right && left.size === right.size && left.mtimeMs === right.mtimeMs);
 }
 
-async function waitForStableFile(filePath) {
+async function waitForStableFile(filePath, deadline) {
   const { stabilityThreshold, pollInterval, timeoutMs } = getWriteFinishOptions();
   if (stabilityThreshold === 0) {
     return readRegularStats(filePath);
   }
 
-  const startedAt = Date.now();
+  const limit = Number.isFinite(deadline) ? deadline : Date.now() + timeoutMs;
   let previous = null;
   let stableSince = null;
 
@@ -99,12 +101,12 @@ async function waitForStableFile(filePath) {
 
     previous = snapshot;
 
-    if (now - startedAt >= timeoutMs) {
+    if (now >= limit) {
       logger.warn(`⏭️  Tiempo de espera agotado esperando estabilidad: ${path.basename(filePath)}`);
       return null;
     }
 
-    await sleep(pollInterval);
+    await sleep(Math.min(pollInterval, Math.max(0, limit - now)));
   }
 }
 
@@ -160,7 +162,15 @@ function isNameConflict(err) {
   return err.code === 'EEXIST' || err.message === 'dest already exists.';
 }
 
-async function moveExclusive(srcPath, destPath) {
+async function moveExclusive(srcPath, destPath, expectedSnapshot) {
+  const beforeMove = await readRegularStats(srcPath);
+  if (!beforeMove || (expectedSnapshot && !sameSnapshot(expectedSnapshot, beforeMove))) {
+    const err = new Error('source changed before move');
+    err.code = 'ECHANGED';
+    throw err;
+  }
+
+  let copied = false;
   try {
     await fs.promises.link(srcPath, destPath);
   } catch (err) {
@@ -170,6 +180,7 @@ async function moveExclusive(srcPath, destPath) {
 
     try {
       await fs.promises.copyFile(srcPath, destPath, fs.constants.COPYFILE_EXCL);
+      copied = true;
     } catch (copyErr) {
       if (isNameConflict(copyErr) || copyErr.code === 'ENOENT') {
         throw copyErr;
@@ -179,10 +190,21 @@ async function moveExclusive(srcPath, destPath) {
     }
   }
 
+  if (copied) {
+    const afterCopy = await readRegularStats(srcPath);
+    const destSnapshot = await readRegularStats(destPath);
+    if (!sameSnapshot(beforeMove, afterCopy) || !destSnapshot || destSnapshot.size !== afterCopy.size) {
+      await fs.promises.unlink(destPath).catch(() => {});
+      const err = new Error('source changed during copy');
+      err.code = 'ECHANGED';
+      throw err;
+    }
+  }
+
   await fs.promises.unlink(srcPath);
 }
 
-async function moveWithRetry(srcPath, destDir, fileName) {
+async function moveWithRetry(srcPath, destDir, fileName, expectedSnapshot) {
   const { suffix, base } = getExtensionInfo(fileName);
   let attempt = 0;
 
@@ -193,7 +215,7 @@ async function moveWithRetry(srcPath, destDir, fileName) {
     const candidatePath = await resolveConflict(preferredPath);
 
     try {
-      await moveExclusive(srcPath, candidatePath);
+      await moveExclusive(srcPath, candidatePath, expectedSnapshot);
       return candidatePath;
     } catch (err) {
       if (isNameConflict(err)) {
@@ -234,45 +256,67 @@ async function processFileNow(filePath, expectedSnapshot) {
       return { changed: false };
     }
 
-    const latestSnapshot = await readRegularStats(filePath);
-    if (!sameSnapshot(currentSnapshot, latestSnapshot)) {
-      return { changed: true };
-    }
-
     const { outputDir } = getPaths();
     const { folder } = getExtensionInfo(fileName);
     const destDir = path.join(outputDir, folder);
 
     await fse.ensureDir(destDir);
-    const finalPath = await moveWithRetry(filePath, destDir, fileName);
+
+    const latestSnapshot = await readRegularStats(filePath);
+    if (!sameSnapshot(currentSnapshot, latestSnapshot)) {
+      return { changed: true };
+    }
+
+    const finalPath = await moveWithRetry(filePath, destDir, fileName, latestSnapshot);
     logger.info(`✅ Movido → ${path.relative(getPaths().projectRoot, finalPath)}`);
     return { changed: false };
   } catch (err) {
     if (err.code === 'ENOENT') {
       return { changed: false };
     }
+    if (err.code === 'ECHANGED') {
+      return { changed: true };
+    }
     logger.error(`❌ Error procesando ${fileName}: ${err.message}`);
     return { changed: false };
   }
 }
 
+const inFlightStability = new Map();
+
 async function processWhenStable(filePath) {
-  const { timeoutMs } = getWriteFinishOptions();
-  const deadline = Date.now() + timeoutMs;
-
-  while (Date.now() <= deadline) {
-    const snapshot = await waitForStableFile(filePath);
-    if (!snapshot) {
-      return;
-    }
-
-    const result = await processFile(filePath, snapshot);
-    if (!result || !result.changed) {
-      return;
-    }
+  const key = path.resolve(filePath);
+  if (inFlightStability.has(key)) {
+    return inFlightStability.get(key);
   }
 
-  logger.warn(`⏭️  El archivo cambió mientras esperaba para moverse: ${path.basename(filePath)}`);
+  const run = (async () => {
+    const { timeoutMs } = getWriteFinishOptions();
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() < deadline) {
+      const snapshot = await waitForStableFile(filePath, deadline);
+      if (!snapshot) {
+        return;
+      }
+
+      const result = await processFile(filePath, snapshot);
+      if (!result || !result.changed) {
+        return;
+      }
+    }
+
+    logger.warn(`⏭️  El archivo cambió mientras esperaba para moverse: ${path.basename(filePath)}`);
+  })().finally(() => {
+    inFlightStability.delete(key);
+  });
+
+  inFlightStability.set(key, run);
+  stabilityWork = Promise.all([stabilityWork, run]).then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
 }
 
 async function collectRegularFiles(dirPath, files) {
@@ -370,6 +414,7 @@ function processDirectory(dirPath) {
 module.exports = {
   processFile,
   processDirectory,
+  processWhenStable,
   resolveConflict,
   inspectRegularFile,
   waitForIdle,

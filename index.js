@@ -27,7 +27,7 @@ async function shutdown(signal) {
     await Promise.race([
       waitForIdle(),
       new Promise((_, reject) => {
-        setTimeout(() => reject(new Error('tiempo de espera agotado al drenar la cola')), 35000);
+        setTimeout(() => reject(new Error('tiempo de espera agotado al drenar la cola')), 45000);
       }),
     ]);
     logger.info('Watcher cerrado correctamente');

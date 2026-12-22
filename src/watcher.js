@@ -1,7 +1,7 @@
 const chokidar = require('chokidar');
 const path = require('path');
 const logger = require('./utils/logger');
-const { processFile, processDirectory } = require('./tasks/fileProcessor');
+const { processWhenStable, processDirectory } = require('./tasks/fileProcessor');
 const { getPaths, isSameOrInside, assertSafeDirectories, ensureRuntimeDirs } = require('./config');
 
 function shouldIgnore(watchPath) {
@@ -48,7 +48,11 @@ function startWatcher() {
   watcher
     .on('add', (filePath) => {
       logger.info(`📄 Archivo detectado: ${path.basename(filePath)}`);
-      processFile(filePath);
+      processWhenStable(filePath);
+    })
+    .on('change', (filePath) => {
+      logger.info(`📄 Archivo modificado: ${path.basename(filePath)}`);
+      processWhenStable(filePath);
     })
     .on('addDir', (dirPath) => {
       if (path.resolve(dirPath) === path.resolve(inputDir)) {
