@@ -10,8 +10,10 @@ let invalidMaxAgeWarned = false;
 
 function normalizeExtension(ext) {
   const trimmed = String(ext).trim().toLowerCase();
-  if (!trimmed) return '';
-  return trimmed.startsWith('.') ? trimmed : `.${trimmed}`;
+  if (!trimmed || trimmed === '.') return '';
+  const withDot = trimmed.startsWith('.') ? trimmed : `.${trimmed}`;
+  if (withDot === '.' || withDot.slice(1).trim() === '') return '';
+  return withDot;
 }
 
 function parseExtensionList(raw, defaultsWhenUndefined) {

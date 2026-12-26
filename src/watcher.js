@@ -2,7 +2,7 @@ const chokidar = require('chokidar');
 const path = require('path');
 const logger = require('./utils/logger');
 const { processWhenStable, processDirectory } = require('./tasks/fileProcessor');
-const { getPaths, isSameOrInside, assertSafeDirectories, ensureRuntimeDirs } = require('./config');
+const { getPaths, isSameOrInside, assertSafeDirectories, ensureRuntimeDirs, parseNonNegativeNumber } = require('./config');
 
 function shouldIgnore(watchPath) {
   const { inputDir, outputDir, logDir } = getPaths();
@@ -29,10 +29,7 @@ function startWatcher() {
   ensureRuntimeDirs();
 
   const { inputDir } = getPaths();
-  const stabilityFromEnv = Number(process.env.CHOKIDAR_STABILITY_MS);
-  const stabilityThreshold = Number.isFinite(stabilityFromEnv) && stabilityFromEnv >= 0
-    ? stabilityFromEnv
-    : 1000;
+  const stabilityThreshold = parseNonNegativeNumber(process.env.CHOKIDAR_STABILITY_MS, 1000);
 
   const watcher = chokidar.watch(inputDir, {
     ignored: shouldIgnore,

@@ -19,4 +19,30 @@ describe('compound extensions', () => {
   it('usa sin_extension cuando no hay extensión', () => {
     assert.equal(getExtensionInfo('README').folder, 'sin_extension');
   });
+
+  it('trata un punto final como archivo sin extensión', () => {
+    assert.deepEqual(getExtensionInfo('archivo.'), {
+      ext: '',
+      folder: 'sin_extension',
+      suffix: '',
+      base: 'archivo.',
+    });
+    assert.deepEqual(getExtensionInfo('README.'), {
+      ext: '',
+      folder: 'sin_extension',
+      suffix: '',
+      base: 'README.',
+    });
+  });
+
+  it('trata un nombre igual a una extensión compuesta como sin extensión', () => {
+    assert.deepEqual(getExtensionInfo('.tar.gz'), {
+      ext: '',
+      folder: 'sin_extension',
+      suffix: '',
+      base: '.tar.gz',
+    });
+    assert.equal(getExtensionInfo('.tar.bz2').folder, 'sin_extension');
+    assert.equal(getExtensionInfo('.TAR.XZ').ext, '');
+  });
 });

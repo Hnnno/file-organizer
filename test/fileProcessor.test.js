@@ -11,6 +11,7 @@ const {
   processWhenStable,
   resolveConflict,
   waitForIdle,
+  getWriteFinishOptions,
 } = require('../src/tasks/fileProcessor');
 
 describe('fileProcessor', () => {
@@ -100,6 +101,45 @@ describe('fileProcessor', () => {
     await fs.writeFile(src, 'archive');
     await processFile(src);
     assert.equal(await fs.pathExists(path.join(env.outputDir, 'tar.gz', 'datos.tar.gz')), true);
+  });
+
+  it('mueve archivos con punto final a output/sin_extension', async () => {
+    const previousIgnored = process.env.IGNORED_PREFIXES;
+    process.env.IGNORED_PREFIXES = '~';
+
+    const src = path.join(env.inputDir, 'archivo.');
+    await fs.writeFile(src, 'sin-ext');
+    await processFile(src);
+
+    assert.equal(await fs.pathExists(src), false);
+    assert.equal(await fs.pathExists(path.join(env.outputDir, 'archivo.')), false);
+    assert.equal(await fs.pathExists(path.join(env.outputDir, 'sin_extension', 'archivo.')), true);
+
+    process.env.IGNORED_PREFIXES = previousIgnored;
+  });
+
+  it('usa valores por defecto si CHOKIDAR_STABILITY_MS o FILE_STABLE_TIMEOUT_MS están vacíos', () => {
+    const previousStability = process.env.CHOKIDAR_STABILITY_MS;
+    const previousTimeout = process.env.FILE_STABLE_TIMEOUT_MS;
+
+    process.env.CHOKIDAR_STABILITY_MS = '';
+    process.env.FILE_STABLE_TIMEOUT_MS = '   ';
+    let options = getWriteFinishOptions();
+    assert.equal(options.stabilityThreshold, 1000);
+    assert.equal(options.timeoutMs, 30000);
+
+    process.env.CHOKIDAR_STABILITY_MS = '0';
+    process.env.FILE_STABLE_TIMEOUT_MS = '0';
+    options = getWriteFinishOptions();
+    assert.equal(options.stabilityThreshold, 0);
+    assert.equal(options.timeoutMs, 100);
+
+    process.env.CHOKIDAR_STABILITY_MS = previousStability;
+    if (previousTimeout === undefined) {
+      delete process.env.FILE_STABLE_TIMEOUT_MS;
+    } else {
+      process.env.FILE_STABLE_TIMEOUT_MS = previousTimeout;
+    }
   });
 
   it('espera a que un archivo deje de crecer antes de moverlo desde una carpeta', async () => {

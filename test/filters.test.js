@@ -17,6 +17,14 @@ describe('filters', () => {
     assert.equal(normalizeExtension('.JpG'), '.jpg');
   });
 
+  it('descarta un punto suelto como extensión inválida', () => {
+    assert.equal(normalizeExtension('.'), '');
+    assert.equal(normalizeExtension('  .  '), '');
+    process.env.ALLOWED_EXTENSIONS = '.,pdf';
+    assert.deepEqual(getFilterConfig().allowedExtensions, ['.pdf']);
+    process.env.ALLOWED_EXTENSIONS = '';
+  });
+
   it('acepta ALLOWED_EXTENSIONS sin punto inicial', () => {
     process.env.ALLOWED_EXTENSIONS = 'pdf,docx';
     const filePath = path.join(env.inputDir, 'informe.pdf');

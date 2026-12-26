@@ -6,7 +6,16 @@ function getExtensionInfo(fileName) {
   const lower = fileName.toLowerCase();
 
   for (const compound of COMPOUND_EXTENSIONS) {
-    if (lower.endsWith(compound)) {
+    if (lower === compound) {
+      return {
+        ext: '',
+        folder: 'sin_extension',
+        suffix: '',
+        base: fileName,
+      };
+    }
+
+    if (fileName.length > compound.length && lower.endsWith(compound)) {
       const suffix = fileName.slice(fileName.length - compound.length);
       return {
         ext: compound,
@@ -19,9 +28,18 @@ function getExtensionInfo(fileName) {
 
   const suffix = path.extname(fileName);
   const ext = suffix.toLowerCase();
+  if (!ext || ext === '.') {
+    return {
+      ext: '',
+      folder: 'sin_extension',
+      suffix: '',
+      base: fileName,
+    };
+  }
+
   return {
     ext,
-    folder: ext ? ext.slice(1) : 'sin_extension',
+    folder: ext.slice(1),
     suffix,
     base: path.basename(fileName, suffix),
   };
