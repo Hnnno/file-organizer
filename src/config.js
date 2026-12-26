@@ -11,6 +11,24 @@ function resolveFromRoot(value, fallback) {
   return path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(PROJECT_ROOT, raw);
 }
 
+function parseNonNegativeNumber(raw, defaultValue) {
+  if (raw === undefined || raw === null) {
+    return defaultValue;
+  }
+
+  const trimmed = String(raw).trim();
+  if (trimmed === '') {
+    return defaultValue;
+  }
+
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value < 0) {
+    return defaultValue;
+  }
+
+  return value;
+}
+
 function getPaths() {
   return {
     projectRoot: PROJECT_ROOT,
@@ -77,4 +95,5 @@ module.exports = {
   isPathInside,
   assertSafeDirectories,
   ensureRuntimeDirs,
+  parseNonNegativeNumber,
 };

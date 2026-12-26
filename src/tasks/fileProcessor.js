@@ -4,7 +4,7 @@ const fse = require('fs-extra');
 const logger = require('../utils/logger');
 const { matchesFilter } = require('../utils/filters');
 const { getExtensionInfo } = require('../utils/extensions');
-const { getPaths, isPathInside, isSameOrInside } = require('../config');
+const { getPaths, isPathInside, isSameOrInside, parseNonNegativeNumber } = require('../config');
 
 let processingChain = Promise.resolve();
 let walkChain = Promise.resolve();
@@ -55,14 +55,8 @@ async function waitForIdle() {
 }
 
 function getWriteFinishOptions() {
-  const stabilityFromEnv = Number(process.env.CHOKIDAR_STABILITY_MS);
-  const timeoutFromEnv = Number(process.env.FILE_STABLE_TIMEOUT_MS);
-  const stabilityThreshold = Number.isFinite(stabilityFromEnv) && stabilityFromEnv >= 0
-    ? stabilityFromEnv
-    : 1000;
-  const configuredTimeout = Number.isFinite(timeoutFromEnv) && timeoutFromEnv >= 0
-    ? timeoutFromEnv
-    : 30000;
+  const stabilityThreshold = parseNonNegativeNumber(process.env.CHOKIDAR_STABILITY_MS, 1000);
+  const configuredTimeout = parseNonNegativeNumber(process.env.FILE_STABLE_TIMEOUT_MS, 30000);
   const pollInterval = 100;
   const timeoutMs = Math.max(configuredTimeout, stabilityThreshold + pollInterval);
   return { stabilityThreshold, pollInterval, timeoutMs };
@@ -452,4 +446,5 @@ module.exports = {
   inspectRegularFile,
   waitForIdle,
   waitForStableFile,
+  getWriteFinishOptions,
 };

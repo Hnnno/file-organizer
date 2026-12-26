@@ -5,7 +5,7 @@ const path = require('path');
 const { createTempEnv } = require('./helpers');
 
 const env = createTempEnv('fo-config-');
-const { assertSafeDirectories, getPaths, PROJECT_ROOT } = require('../src/config');
+const { assertSafeDirectories, getPaths, PROJECT_ROOT, parseNonNegativeNumber } = require('../src/config');
 
 describe('config', () => {
   after(async () => {
@@ -47,5 +47,16 @@ describe('config', () => {
 
   it('acepta directorios hermanos fuera de INPUT_DIR', () => {
     assert.doesNotThrow(() => assertSafeDirectories());
+  });
+
+  it('usa el valor por defecto si el número de entorno está vacío o tiene solo espacios', () => {
+    assert.equal(parseNonNegativeNumber(undefined, 1000), 1000);
+    assert.equal(parseNonNegativeNumber('', 1000), 1000);
+    assert.equal(parseNonNegativeNumber('   ', 30000), 30000);
+    assert.equal(parseNonNegativeNumber('0', 1000), 0);
+    assert.equal(parseNonNegativeNumber('  0  ', 30000), 0);
+    assert.equal(parseNonNegativeNumber('250', 1000), 250);
+    assert.equal(parseNonNegativeNumber('-1', 1000), 1000);
+    assert.equal(parseNonNegativeNumber('no-es-numero', 30000), 30000);
   });
 });
